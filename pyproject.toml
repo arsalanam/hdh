@@ -69,7 +69,13 @@ media = [
 # (media/aws.py), so the aws backend is selectable without it and fails loudly on
 # use; amazon-transcribe is the streaming client for the live encounter.
 aws = ["boto3>=1.34", "amazon-transcribe>=0.6"]
-all = ["hdh[risk,agent,api,docs,bedrock,media,aws]"]
+# Appointment reminders (phase B): a Celery beat worker sweeps due appointments
+# and emails reminders over Redis. OPTIONAL and never installed in CI — the
+# reminder sweep itself is a plain function tested with a log sender, and Celery
+# is imported lazily (scheduling/tasks.py) so it is only needed to RUN the worker.
+# SES email goes through boto3 (the `aws` extra); emails default to a log sender.
+scheduling = ["celery>=5.4", "redis>=5"]
+all = ["hdh[risk,agent,api,docs,bedrock,media,aws,scheduling]"]
 
 # Dev tooling (PEP 735): installed by `uv sync` automatically, never shipped.
 [dependency-groups]

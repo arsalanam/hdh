@@ -542,3 +542,43 @@ def test_transcribe_handles_text_and_refuses_audio_and_unknown():
         transcribe("a.mp3", "audio/mpeg", b"...")
     with pytest.raises(NoteError):  # not a media we turn into a note
         transcribe("x.bin", "application/octet-stream", b"...")
+
+
+# ── public appointment-action endpoint (phase B) ──────────────────────────────
+
+
+def _REJECT(_header):
+    # A real request from an email has no provider token; prove the endpoint is
+    # public by rejecting every token and confirming it still works.
+    raise AuthError("no token")
+
+
+def _action_app(apply):
+    return TestClient(create_app(ask=lambda *a, **k: {}, authenticator=_REJECT, appointment_actions=apply))
+
+
+def test_action_link_is_public_and_renders_a_confirmation():
+    from hdh.modules.scheduling.actions import ActionResult
+
+    captured = {}
+
+    def apply(token):
+        captured["token"] = token
+        return ActionResult(True, "cancel", "Your appointment is cancelled", "Mon with Dr. Chen", 7)
+
+    resp = _action_app(apply).get("/appointments/action/SOME.TOKEN")
+    assert resp.status_code == 200  # reached despite the rejecting authenticator
+    assert captured["token"] == "SOME.TOKEN"
+    assert "Your appointment is cancelled" in resp.text
+    assert "text/html" in resp.headers["content-type"]
+
+
+def test_action_link_returns_400_on_a_failed_action():
+    from hdh.modules.scheduling.actions import ActionResult
+
+    def apply(token):
+        return ActionResult(False, "invalid", "This link is not valid", "bad signature")
+
+    resp = _action_app(apply).get("/appointments/action/bad")
+    assert resp.status_code == 400
+    assert "not valid" in resp.text

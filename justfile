@@ -63,6 +63,12 @@ web-build:
 serve-agent:
     {{run}} hdh serve-agent
 
+# Appointment reminder worker (phase B): Celery beat sweeps due appointments and
+# emails reminders. Needs `hdh[scheduling]` + Redis (`just deps`); emails default
+# to a log sender (set HDH_EMAIL_BACKEND=ses + HDH_EMAIL_FROM for real SES).
+serve-reminders:
+    {{run}} celery -A hdh.modules.scheduling.tasks worker --beat --loglevel=info
+
 # Run the PostgreSQL integration tests against the `just deps` containers
 test-pg:
     {{run}} python scripts/test_pg.py

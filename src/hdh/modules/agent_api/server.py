@@ -398,6 +398,45 @@ def _default_patients(db_path: str):
     return lookup
 
 
+def _default_appointment_actions(db_path: str):
+    """The default backend behind the public ``/appointments/action/{token}``
+    link: open a request-scoped session and apply the signed action to the named
+    appointment. Returns an ``ActionResult`` the endpoint renders; a fake is
+    injected in tests so the HTML surface is exercised with no chart."""
+    from hdh.modules.scheduling.actions import apply_token_action
+
+    def apply(token: str):
+        from hdh.core.models import get_engine, get_session
+
+        session = get_session(get_engine(db_path))  # quality: allow(dependency-injection)
+        try:
+            return apply_token_action(session, token)
+        finally:
+            session.close()
+
+    return apply
+
+
+def _action_page(result) -> str:
+    """A tiny self-contained confirmation page for a link action — no SPA, no
+    styling framework, readable on a phone from an email client."""
+    import html as _html
+
+    tone = "#0a7d33" if result.ok else "#a1242b"
+    detail = f"<p>{_html.escape(result.detail)}</p>" if result.detail else ""
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<title>{_html.escape(result.headline)}</title>"
+        "<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:0;"
+        "background:#f5f6f8;color:#1b1f24}main{max-width:32rem;margin:4rem auto;padding:2rem;"
+        "background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,.08)}"
+        f"h1{{font-size:1.4rem;color:{tone};margin:0 0 .75rem}}p{{line-height:1.5}}</style></head>"
+        f"<body><main><h1>{_html.escape(result.headline)}</h1>{detail}"
+        "<p style='color:#6b7280;font-size:.85rem'>HdH Family Medicine</p></main></body></html>"
+    )
+
+
 def _default_dictations(db_path: str, model: str | None):
     """The default dictation backend: persists transcripts into the hdh DB and
     generates a summary (design media-io-service.md §3). Lives in comprehension
@@ -498,6 +537,7 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
     ingest: IngestFn | None = None,
     dictations: Any = None,
     patients: Any = None,
+    appointment_actions: Any = None,
     authenticator: Any = None,
     db_path: str = "family_medicine.db",
     model: str | None = None,
@@ -523,6 +563,7 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
     run_ingest: IngestFn = ingest or note_ingest(db_path=db_path, model=model)
     dictation_store = dictations or _default_dictations(db_path, model)
     patient_lookup = patients or _default_patients(db_path)
+    apply_action = appointment_actions or _default_appointment_actions(db_path)
     history = store or _default_store()
     authenticate = authenticator or keycloak_authenticator()
 
@@ -689,6 +730,19 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
         if found is None:
             raise HTTPException(status_code=404, detail="no such dictation")
         return found
+
+    @app.get("/appointments/action/{token}")
+    def appointment_action(token: str) -> Any:
+        """Apply a signed Cancel / Reschedule / Confirm link from a reminder
+        email. **Public** (no token): the patient is not a signed-in provider;
+        authority comes from the HMAC-signed link itself, which names the one
+        appointment and action and expires. Declared before the SPA mount so the
+        static handler never swallows it. Returns a small HTML confirmation page.
+        """
+        from fastapi.responses import HTMLResponse
+
+        result = apply_action(token)
+        return HTMLResponse(_action_page(result), status_code=200 if result.ok else 400)
 
     # The React SPA, served by this same runtime — mounted LAST so it catches
     # only what the API routes above did not (design: one runtime, one origin).
