@@ -582,3 +582,39 @@ def test_action_link_returns_400_on_a_failed_action():
     resp = _action_app(apply).get("/appointments/action/bad")
     assert resp.status_code == 400
     assert "not valid" in resp.text
+
+
+def _inbound_app(handle):
+    return TestClient(create_app(ask=lambda *a, **k: {}, authenticator=_REJECT, appointment_inbound=handle))
+
+
+def test_inbound_webhook_is_public_and_passes_the_sns_payload():
+    import json
+
+    captured = {}
+
+    def handle(payload):
+        captured["payload"] = payload
+        return {"ok": True, "action": "cancel", "appointment_id": 7}
+
+    # SNS posts JSON with a text/plain content-type — the endpoint must read the
+    # raw body, not depend on JSON binding.
+    body = json.dumps({"Type": "Notification", "Message": "{}"})
+    resp = _inbound_app(handle).post(
+        "/appointments/inbound", content=body, headers={"content-type": "text/plain"}
+    )
+    assert resp.status_code == 200  # reached despite the rejecting authenticator
+    assert captured["payload"]["Type"] == "Notification"
+    assert resp.json()["action"] == "cancel"
+
+
+def test_inbound_webhook_reports_an_unparseable_body_without_a_5xx():
+    def handle(payload):  # pragma: no cover - must not be reached
+        raise AssertionError("handler should not see a bad body")
+
+    resp = _inbound_app(handle).post(
+        "/appointments/inbound", content=b"not json", headers={"content-type": "text/plain"}
+    )
+    # Always 200 so SNS does not retry; the failure is reported in the body.
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is False

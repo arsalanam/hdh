@@ -40,6 +40,9 @@ class EmailMessage(BaseModel):
     subject: str
     text: str
     html: str | None = None
+    #: Where a reply should go — the plus-addressed inbound token, when inbound
+    #: replies are configured (phase C). Absent, replies go to the From address.
+    reply_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,9 +72,11 @@ class LogEmailSender:
 
     def send(self, message: EmailMessage, *, from_addr: str) -> SendResult:
         logger.info(
-            "appointment email (not sent — log backend)\n  from: %s\n  to:   %s\n  subj: %s\n%s",
+            "appointment email (not sent — log backend)\n  from: %s\n  to:   %s\n  reply-to: %s\n"
+            "  subj: %s\n%s",
             from_addr,
             message.to,
+            message.reply_to or from_addr,
             message.subject,
             message.text,
         )
@@ -105,14 +110,19 @@ class SesEmailSender:
         return self._client
 
     def send(self, message: EmailMessage, *, from_addr: str) -> SendResult:  # pragma: no cover
+        """Send one message via SES v2, with its Reply-To when set; returns the
+        provider message id. Real network call — exercised against AWS, not CI."""
         body: dict = {"Text": {"Data": message.text, "Charset": "UTF-8"}}
         if message.html:
             body["Html"] = {"Data": message.html, "Charset": "UTF-8"}
-        response = self._ses().send_email(
-            FromEmailAddress=from_addr,
-            Destination={"ToAddresses": [message.to]},
-            Content={"Simple": {"Subject": {"Data": message.subject, "Charset": "UTF-8"}, "Body": body}},
-        )
+        kwargs: dict = {
+            "FromEmailAddress": from_addr,
+            "Destination": {"ToAddresses": [message.to]},
+            "Content": {"Simple": {"Subject": {"Data": message.subject, "Charset": "UTF-8"}, "Body": body}},
+        }
+        if message.reply_to:
+            kwargs["ReplyToAddresses"] = [message.reply_to]
+        response = self._ses().send_email(**kwargs)
         return SendResult(backend=self.name, message_id=response.get("MessageId", ""), delivered=True)
 
 
@@ -155,6 +165,8 @@ class ReminderContext:
     when: str  # already-formatted local datetime, e.g. "Mon 27 Oct 2026, 09:00"
     cancel_url: str
     reschedule_url: str
+    #: Plus-addressed reply address, when inbound replies are configured (phase C).
+    reply_to: str | None = None
 
 
 def build_reminder_email(ctx: ReminderContext) -> EmailMessage:
@@ -170,6 +182,8 @@ def build_reminder_email(ctx: ReminderContext) -> EmailMessage:
         f"  Reschedule: {ctx.reschedule_url}\n\n"
         f"If the time still works, no action is needed. See you then.\n"
     )
+    if ctx.reply_to:
+        text += "\nOr simply reply to this email with a day and time that suits you.\n"
     html = (
         f"<p>Hello {ctx.patient_name},</p>"
         f"<p>This is a reminder of your appointment with <strong>{ctx.provider_name}</strong> "
@@ -177,6 +191,7 @@ def build_reminder_email(ctx: ReminderContext) -> EmailMessage:
         f"<p>Need to change it?</p>"
         f'<p><a href="{ctx.cancel_url}">Cancel this appointment</a><br>'
         f'<a href="{ctx.reschedule_url}">Request a different time</a></p>'
-        f"<p>If the time still works, no action is needed. See you then.</p>"
+        + ("<p>Or simply reply to this email with a day and time that suits you.</p>" if ctx.reply_to else "")
+        + "<p>If the time still works, no action is needed. See you then.</p>"
     )
-    return EmailMessage(to=ctx.to, subject=subject, text=text, html=html)
+    return EmailMessage(to=ctx.to, subject=subject, text=text, html=html, reply_to=ctx.reply_to)

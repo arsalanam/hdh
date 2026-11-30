@@ -32,9 +32,22 @@ logger = logging.getLogger("hdh.scheduling.reminders")
 
 _WINDOW_ENV = "HDH_APPT_REMINDER_HOURS"
 _BASE_URL_ENV = "HDH_PUBLIC_BASE_URL"
+_INBOUND_DOMAIN_ENV = "HDH_INBOUND_DOMAIN"
 _DEFAULT_WINDOW_H = 24
 _DEFAULT_BASE_URL = "http://localhost:8100"
 _WHEN_FORMAT = "%a %d %b %Y, %H:%M"
+
+
+def _reply_to(appointment_id: int) -> str | None:
+    """The plus-addressed reply address for this appointment, when an inbound
+    receiving domain is configured (phase C); otherwise ``None`` and the reminder
+    simply carries no Reply-To, so the link flow still works on its own."""
+    domain = os.environ.get(_INBOUND_DOMAIN_ENV)
+    if not domain:
+        return None
+    from hdh.modules.scheduling.inbound import reply_to_address
+
+    return reply_to_address(appointment_id, domain=domain)
 
 
 @dataclass(frozen=True)
@@ -91,6 +104,7 @@ def _remind_one(appointment, sender: EmailSender, *, from_addr: str, base_url: s
             when=appointment.start_at.strftime(_WHEN_FORMAT),
             cancel_url=action_url(base_url, appointment.id, "cancel"),
             reschedule_url=action_url(base_url, appointment.id, "reschedule"),
+            reply_to=_reply_to(appointment.id),
         )
     )
     result = sender.send(message, from_addr=from_addr)
