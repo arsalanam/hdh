@@ -18,6 +18,11 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          # Pin to 3.13: ubuntu-latest's system python3 is now 3.14, for which
+          # torch (via the `media` extra under --all-extras) ships no wheel
+          # (cp310–cp313 only), breaking `uv sync`. 3.13 is torch's newest
+          # supported ABI and keeps CI on a resolvable interpreter.
+          python-version: "3.13"
 
       - name: Install just
         uses: extractions/setup-just@v2
@@ -68,6 +73,8 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          # See the qa job: pin to 3.13 so torch (media extra) has a wheel.
+          python-version: "3.13"
 
       - name: Sync locked environment
         run: uv sync --all-extras
