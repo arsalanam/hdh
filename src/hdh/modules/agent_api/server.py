@@ -16,7 +16,7 @@ import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -417,6 +417,28 @@ def _default_appointment_actions(db_path: str):
     return apply
 
 
+def _default_inbound(db_path: str):
+    """The default backend behind the public ``POST /appointments/inbound``
+    webhook: open a request-scoped session and hand one SNS payload to the
+    inbound handler, which parses the delivered email and applies the patient's
+    reply (cancel / reschedule / review) through the audited path. The S3 fetch
+    seam is wired to the real client; a fake backend is injected in tests so the
+    HTTP surface is exercised with no AWS and no chart."""
+    from hdh.modules.scheduling.inbound import handle_inbound, s3_fetch_raw
+
+    def handle(payload: dict) -> dict:
+        from hdh.core.models import get_engine, get_session
+
+        session = get_session(get_engine(db_path))  # quality: allow(dependency-injection)
+        try:
+            outcome = handle_inbound(session, payload, fetch_raw=s3_fetch_raw)
+            return {"ok": outcome.ok, "action": outcome.action, "appointment_id": outcome.appointment_id}
+        finally:
+            session.close()
+
+    return handle
+
+
 def _action_page(result) -> str:
     """A tiny self-contained confirmation page for a link action — no SPA, no
     styling framework, readable on a phone from an email client."""
@@ -538,6 +560,7 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
     dictations: Any = None,
     patients: Any = None,
     appointment_actions: Any = None,
+    appointment_inbound: Any = None,
     authenticator: Any = None,
     db_path: str = "family_medicine.db",
     model: str | None = None,
@@ -564,6 +587,7 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
     dictation_store = dictations or _default_dictations(db_path, model)
     patient_lookup = patients or _default_patients(db_path)
     apply_action = appointment_actions or _default_appointment_actions(db_path)
+    handle_inbound_reply = appointment_inbound or _default_inbound(db_path)
     history = store or _default_store()
     authenticate = authenticator or keycloak_authenticator()
 
@@ -743,6 +767,25 @@ def create_app(  # quality: allow(no-god-class) — composition-root injectables
 
         result = apply_action(token)
         return HTMLResponse(_action_page(result), status_code=200 if result.ok else 400)
+
+    @app.post("/appointments/inbound")
+    async def appointment_inbound_webhook(request: Request) -> Any:
+        """Receive a patient's appointment-email reply via SES→SNS. **Public**
+        (no provider token): SNS cannot carry one; authenticity is the signed
+        reply token inside the delivered email. SNS posts JSON with a
+        ``text/plain`` content-type, so the body is read and decoded here rather
+        than through request-model binding. Always answers 200 so SNS does not
+        retry a message we have already consumed (a bad payload is reported in
+        the body, not by a 4xx). Declared before the SPA mount so the static
+        handler never swallows it."""
+        raw = await request.body()
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return {"ok": False, "action": "invalid", "detail": "unparseable body"}
+        if not isinstance(payload, dict):
+            return {"ok": False, "action": "invalid", "detail": "expected a JSON object"}
+        return handle_inbound_reply(payload)
 
     # The React SPA, served by this same runtime — mounted LAST so it catches
     # only what the API routes above did not (design: one runtime, one origin).
